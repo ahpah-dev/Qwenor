@@ -19,7 +19,7 @@ export async function refresh() {
   try { Object.assign(st, await api('/api/state')); } catch { return; }
   emit();
   if (open && !['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) draw();
-  if (!fast && st.downloads?.some((d) => d.state === 'running')) { fast = true; setTimeout(() => { fast = false; refresh(); }, 1500); }
+  if (!fast && (st.downloads?.some((d) => d.state === 'running') || st.install?.state === 'running')) { fast = true; setTimeout(() => { fast = false; refresh(); }, 1500); }
 }
 
 const es = new EventSource('/api/engine/events');
@@ -62,8 +62,8 @@ function draw() {
   <h3>Setup</h3>
   <div class="card">
     <div class="row"><label>llama-server</label></div>
-    <input type="text" id="bin" placeholder="auto-detect from PATH" value="${esc(s.llamaServer)}">
-    <div class="row"><small>${st.binary ? `Found: ${esc(st.binary)}` : '<span class="err">Not found.</span> Build llama.cpp (CUDA 12.8+ / 13 for Blackwell) and set the path to llama-server.'}</small></div>
+    <input type="text" id="bin" placeholder="auto (installed engine, then PATH)" value="${esc(s.llamaServer)}">
+    ${installHtml()}
     <div class="row"><label>Model</label>${models.length ? sel('model', models.map((m) => [m.path, `${m.name} (${GB(m.size)} GB)`]), s.model) : '<small>No .gguf found in ./models</small>'}</div>
     <div class="btns">${Object.entries(st.variants || {}).map(([k, l]) => `<button class="ghost" data-v="${k}">Download ${l}…</button>`).join('')}</div>
     <div id="dlBox">${dlBox()}</div>
@@ -96,6 +96,7 @@ function draw() {
   $('#start') && ($('#start').onclick = () => { logs = []; api('/api/engine/start', 'POST'); });
   $('#stop') && ($('#stop').onclick = () => api('/api/engine/stop', 'POST'));
   $('#bench') && ($('#bench').onclick = runBench);
+  $('#install').onclick = () => api('/api/engine/install', 'POST').then(refresh);
   $('#bin').onchange = (ev) => save({ llamaServer: ev.target.value.trim() }).then(refresh);
   $('#dlBox').onclick = async (ev) => { const q = ev.target.dataset.q; if (q) { await api('/api/download', 'POST', { variant: catalog.variant, quant: q }); refresh(); } };
   $('#drawer').querySelectorAll('[data-v]').forEach((b) => (b.onclick = () => showCatalog(b.dataset.v)));
@@ -105,6 +106,14 @@ function draw() {
   }));
   const L = $('#logs'); L.scrollTop = 1e9;
 }
+
+const installHtml = () => {
+  const j = st.install || {}, running = j.state === 'running';
+  const msg = running ? `${esc(j.step)}  ${GB(j.done)} / ${GB(j.total)} GB` : st.binary ? `Found: ${esc(st.binary)}` : '<span class="err">Not installed.</span>';
+  return `<div class="row"><small>${msg}</small></div>${running ? `<div class="bar"><i style="width:${j.total ? (j.done / j.total) * 100 : 0}%"></i></div>` : ''}${j.error ? `<div class="err-box">${esc(j.error)}</div>` : ''}
+    <div class="btns"><button class="ghost" id="install" ${running || e_busy() ? 'disabled' : ''}>${st.binary ? 'Update' : 'Install'} llama.cpp engine</button></div>`;
+};
+const e_busy = () => ['starting', 'ready', 'stopping'].includes(st.engine?.status);
 
 const dlHtml = (dl) => dl.map((d) => `<div class="row"><small>${esc(d.repo.split('/')[1])} ${esc(d.quant)}: ${GB(d.done)} / ${GB(d.total)} GB</small></div><div class="bar"><i style="width:${d.total ? (d.done / d.total) * 100 : 0}%"></i></div>`).join('')
   + st.downloads.filter((d) => d.state === 'error').map((d) => `<div class="err-box">${esc(d.quant)}: ${esc(d.error)}</div>`).join('');

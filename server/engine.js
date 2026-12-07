@@ -10,6 +10,7 @@ import { inspectModel, plan, buildArgs } from './plan.js';
 export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA = process.env.QWENOR_DATA || path.join(ROOT, 'data');
 export const MODELS = process.env.QWENOR_MODELS || path.join(ROOT, 'models');
+export const ENGINE = path.join(ROOT, 'engine');
 export const LLAMA_PORT = +process.env.LLAMA_PORT || 8181;
 fs.mkdirSync(DATA, { recursive: true });
 
@@ -28,9 +29,24 @@ export const saveSettings = (patch) => {
 
 const run = (cmd, args) => new Promise((res) => execFile(cmd, args, { windowsHide: true, timeout: 8000 }, (e, out) => res(e ? '' : out)));
 
-/** Resolve llama-server: setting/env, then PATH. */
+/** llama-server installed by Qwenor (./engine/<tag>/**). */
+function installedBinary() {
+  let tag; try { tag = fs.readFileSync(path.join(ENGINE, 'current'), 'utf8').trim(); } catch { return null; }
+  const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  const walk = (d, depth) => {
+    let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return null; }
+    for (const x of ents) if (x.isFile() && x.name === exe) return path.join(d, x.name);
+    for (const x of ents) if (x.isDirectory() && depth < 3) { const r = walk(path.join(d, x.name), depth + 1); if (r) return r; }
+    return null;
+  };
+  return walk(path.join(ENGINE, tag), 0);
+}
+
+/** Resolve llama-server: explicit setting/env, then Qwenor's own install, then PATH. */
 export async function findBinary(s = getSettings()) {
   if (s.llamaServer) return fs.existsSync(s.llamaServer) ? s.llamaServer : null;
+  const own = installedBinary();
+  if (own) return own;
   const out = await run(process.platform === 'win32' ? 'where' : 'which', ['llama-server']);
   return out.split(/\r?\n/)[0].trim() || null;
 }
@@ -88,7 +104,7 @@ class Engine extends EventEmitter {
     this.set('starting');
     this.log(`$ ${bin} ${p.args.join(' ')}`);
     let proc;
-    try { proc = this.proc = spawn(bin, p.args, { windowsHide: true, cwd: path.dirname(bin), shell: /\.(cmd|bat)$/i.test(bin) }); }
+    try { proc = this.proc = spawn(bin, p.args, { windowsHide: true, cwd: path.dirname(bin), env: { ...process.env, LD_LIBRARY_PATH: path.dirname(bin) }, shell: /\.(cmd|bat)$/i.test(bin) }); }
     catch (e) { return this.set('error', e.message); }
     const feed = (b) => b.toString().split(/\r?\n/).filter(Boolean).forEach((l) => this.log(l));
     proc.stdout.on('data', feed); proc.stderr.on('data', feed);

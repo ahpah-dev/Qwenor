@@ -14,7 +14,7 @@ Qwen4-35B-A3B is a 35B mixture-of-experts model with only 3B active parameters, 
 
 ## Quick start
 
-Requirements: Node 20+, an NVIDIA GPU, and a recent `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp) built with CUDA (12.8+ for Blackwell / RTX 50-series) that supports Qwen4.
+Requirements: Node 20+ and an NVIDIA GPU. Qwenor installs the llama.cpp engine for you: on first launch it downloads the newest prebuilt release (CUDA 13.5 on NVIDIA, which covers Blackwell; Vulkan or Metal elsewhere) into `./engine`. Use **Update llama.cpp engine** in the Engine panel to refresh it, or point the panel at your own `llama-server`.
 
 ```bash
 git clone https://github.com/ahpah-dev/Qwenor && cd Qwenor
@@ -24,7 +24,7 @@ npm start          # http://localhost:3000
 
 Open the app, click the engine card (bottom left), then:
 
-1. Set the path to `llama-server` (or put it on `PATH`).
+1. Wait for the engine install to finish (first launch only).
 2. **Download a model**: pick the standard **Qwen4-35B-A3B** (Unsloth) or the built-in **Uncensored** variant (community abliterated build, [SC117/Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)). The quant that suits your VRAM/RAM is flagged. Or drop any `.gguf` into `./models`.
 3. **Start engine**, then chat. Use **Benchmark** to measure tok/s.
 

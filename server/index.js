@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { ROOT, LLAMA_PORT, engine, getSettings, saveSettings, findBinary, gpuInfo, listModels, makePlan, hw } from './engine.js';
+import { install, job as installJob } from './install.js';
 import { catalog, download, downloads, VARIANTS } from './download.js';
 import { listChats, getChat, saveChat, deleteChat } from './store.js';
 
@@ -25,13 +26,14 @@ app.get('/api/state', wrap(async () => {
   const s = getSettings();
   const models = listModels();
   if (!s.model && models.length) saveSettings({ model: (s.model = models[0].path) });
-  return { engine: engine.snapshot(), settings: s, gpu: await gpuInfo(), hw: hw(), binary: await findBinary(s), models, downloads: downloads(), plan: await safePlan(s), variants: Object.fromEntries(Object.entries(VARIANTS).map(([k, v]) => [k, v.label])) };
+  return { engine: engine.snapshot(), settings: s, gpu: await gpuInfo(), hw: hw(), binary: await findBinary(s), models, downloads: downloads(), install: installJob, plan: await safePlan(s), variants: Object.fromEntries(Object.entries(VARIANTS).map(([k, v]) => [k, v.label])) };
 }));
 app.put('/api/settings', wrap(async (req) => {
   const s = saveSettings(req.body);
   return { settings: s, plan: await safePlan(s) };
 }));
 app.post('/api/engine/start', wrap(async () => { engine.start(); return {}; }));
+app.post('/api/engine/install', wrap(async () => { install(); return {}; }));
 app.post('/api/engine/stop', wrap(async () => { engine.stop(); return {}; }));
 app.get('/api/engine/events', (req, res) => {
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -82,4 +84,7 @@ app.use('/vendor/hljs.js', express.static(path.join(ROOT, 'node_modules/@highlig
 app.use('/assets', express.static(path.join(ROOT, 'assets')));
 app.use(express.static(path.join(ROOT, 'web')));
 
-app.listen(PORT, '127.0.0.1', () => console.log(`Qwenor running at http://localhost:${PORT}`));
+app.listen(PORT, '127.0.0.1', () => {
+  console.log(`Qwenor running at http://localhost:${PORT}`);
+  findBinary().then((b) => { if (!b) { console.log('llama-server not found: installing llama.cpp into ./engine ...'); install(); } });
+});
