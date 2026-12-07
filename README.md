@@ -1,0 +1,52 @@
+<p align="center"><img src="assets/logo.svg" width="120" alt="Qwenor logo"></p>
+<h1 align="center">Qwenor</h1>
+<p align="center">Run <b>Qwen4-35B-A3B</b> fast on a 12 GB GPU with llama.cpp.<br>A VRAM-aware engine manager and a Qwen-style chat UI, in one local app.</p>
+
+## Why
+
+Qwen4-35B-A3B is a 35B mixture-of-experts model with only 3B active parameters, but the weights (~19 to 25 GB at 3 to 4 bit) don't fit in 12 GB. The trick is to keep the small, hot tensors (attention, shared experts, KV cache) on the GPU and spread the routed experts between GPU and CPU. Qwenor does that math for you:
+
+- **Reads the GGUF header** and measures the exact bytes of every expert, dense and engram tensor.
+- **Reads free VRAM** from `nvidia-smi` and picks the largest `--n-cpu-moe` split that fits, after KV cache, compute buffers and a safety margin.
+- **Launches `llama-server`** with the flags Qwen4 wants: flash attention, quantized KV cache, lazy-mmap engram on SSD (`-ot per_layer_token_embd=CPU`), optional MTP speculative decoding.
+- **Warns** when CPU-side experts won't fit in RAM.
+- **Chat UI** with streaming, collapsible thinking, effort control (`off / low / high / xhigh`), Qwen's recommended sampling per mode, markdown + code highlighting, saved history, live tokens/s.
+
+## Quick start
+
+Requirements: Node 20+, an NVIDIA GPU, and a recent `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp) built with CUDA (12.8+ for Blackwell / RTX 50-series) that supports Qwen4.
+
+```bash
+git clone https://github.com/ahpah-dev/Qwenor && cd Qwenor
+npm install
+npm start          # http://localhost:3000
+```
+
+Open the app, click the engine card (bottom left), then:
+
+1. Set the path to `llama-server` (or put it on `PATH`).
+2. **Download Qwen4-35B-A3B**: the recommended quant for your VRAM/RAM is flagged, or drop any `.gguf` into `./models`.
+3. **Start engine**, then chat. Use **Benchmark** to measure tok/s.
+
+Environment: `PORT` (3000), `LLAMA_PORT` (8181), `LLAMA_SERVER`, `QWENOR_MODELS`, `QWENOR_MODEL_DIRS`, `QWENOR_DATA`, `HF_TOKEN`.
+
+## Tuning tips (12 GB)
+
+- **Context** is cheap on Qwen4 (only 10 of 40 layers use full attention), but every GB of KV is a GB fewer experts on the GPU. 32K is a good default.
+- **KV cache `q8_0`** halves KV memory with negligible quality loss.
+- **MTP** speeds up decoding when experts live on the GPU; with heavy CPU offload it may not help. Toggle it and Benchmark.
+- **Quant choice**: 16 GB RAM machines do best with UD-IQ3_S / UD-Q3_K_XL; 32 GB+ can run UD-Q4_K_XL or higher. The 11.5 GB engram shard is read from SSD on demand and does not use RAM or VRAM.
+
+## Development
+
+```bash
+npm test    # GGUF parser + planner tests on a synthetic model
+```
+
+`test/fake-llama.*` is a stand-in `llama-server` for trying the UI without a GPU: set its path in the Engine panel.
+
+Layout: `server/` (Express API, GGUF reader, planner, engine manager), `web/` (vanilla ES modules, no build step), `assets/logo.svg`.
+
+## License
+
+[Unlicense](LICENSE): public domain.

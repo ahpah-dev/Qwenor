@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Qwenor">
+  <defs>
+    <linearGradient id="bg" x1="24" y1="8" x2="232" y2="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7B6CF6"/>
+      <stop offset="1" stop-color="#4A3FD8"/>
+    </linearGradient>
+    <linearGradient id="tail" x1="150" y1="150" x2="206" y2="206" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#C9C4FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#bg)"/>
+  <!-- Q ring: open at the lower right where the tail exits -->
+  <path d="M176.5 176.5A60 60 0 1 1 188 128" fill="none" stroke="#fff" stroke-width="22" stroke-linecap="round"/>
+  <!-- tail -->
+  <path d="M148 148L196 196" stroke="url(#tail)" stroke-width="22" stroke-linecap="round"/>
+  <!-- expert dots: the "A3B" activation inside the ring -->
+  <circle cx="106" cy="112" r="8" fill="#fff" opacity=".95"/>
+  <circle cx="134" cy="112" r="8" fill="#fff" opacity=".55"/>
+  <circle cx="106" cy="140" r="8" fill="#fff" opacity=".55"/>
+  <circle cx="134" cy="140" r="8" fill="#fff" opacity=".95"/>
+</svg>
