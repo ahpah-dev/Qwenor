@@ -30,7 +30,12 @@ Open the app, click the engine card (bottom left), then:
 
 ### Tune inference speed
 
-With the engine stopped, choose **Engine → Performance → Tune speed**. Qwenor reloads the model for each trial. It compares your current settings with other CPU thread counts, GPU expert-cache sizes for partly offloaded MoE models, and MTP. On a cache winner it also tries combining that cache with speculative decoding. Allow several minutes. A completed run saves the fastest configuration when its median generation speed beats the baseline by more than 3%. Start the engine to use it. Cancel keeps your previous settings.
+With the engine stopped, open **Engine → Performance** and choose a benchmark:
+
+- **Tune generation** compares CPU thread counts, GPU expert-cache sizes for partly offloaded MoE models, and MTP.
+- **Tune prompts** compares physical microbatch sizes on longer, uncached documents. Use it when you spend time waiting for the first token after sending a long chat or code excerpt. Changing the microbatch can also change how many experts fit in VRAM.
+
+Qwenor reloads the model for each trial. It saves a setting only when the median speed for the selected benchmark improves by more than 3%. Allow several minutes, then start the engine to use the result. Cancel keeps your previous settings.
 
 The tuner preserves your model, context length, KV precision and CPU layer override. **GPU expert cache (MiB)** can also be set manually. The planner reserves space for this cache alongside the permanently resident experts. Run the tuner again after changing model, context or hardware.
 

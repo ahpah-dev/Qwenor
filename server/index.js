@@ -37,11 +37,13 @@ app.use(['/api/settings', '/api/engine/start', '/api/engine/stop', '/api/engine/
   if (tuning.running) return res.status(409).json({ error: 'Speed tuning is using the engine.' });
   next();
 });
-app.post('/api/engine/tune', (req, res) => {
+const tuneEngine = (metric) => (_req, res) => {
   if (installJob.state === 'running') return res.status(409).json({ error: 'Wait for engine installation to finish.' });
-  try { startTuning(); res.json({}); }
+  try { startTuning(metric); res.json({}); }
   catch (e) { res.status(409).json({ error: e.message }); }
-});
+};
+app.post('/api/engine/tune', tuneEngine('decode'));
+app.post('/api/engine/tune/prompt', tuneEngine('prompt'));
 app.post('/api/engine/benchmark', async (_req, res) => {
   if (engine.status !== 'ready') return res.status(409).json({ error: 'Start the engine first.' });
   const ac = new AbortController();

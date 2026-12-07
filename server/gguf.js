@@ -3,32 +3,60 @@ import fs from 'node:fs';
 
 const SCALAR = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 };
 
-function parse(buf, fileSize) {
-  let p = 0;
-  const u32 = () => ((p += 4), buf.readUInt32LE(p - 4));
-  const u64 = () => ((p += 8), Number(buf.readBigUInt64LE(p - 8)));
+function parse(fd, fileSize) {
+  const window = Buffer.allocUnsafe(Math.min(fileSize, 256 * 1024));
+  let buf = window, start = 0, end = 0, p = 0;
+  // Keep one header window. Large skipped arrays can jump straight to the next field.
+  const take = (n) => {
+    if (n > fileSize - p) throw new RangeError('Truncated GGUF header');
+    if (p + n > end) {
+      start = p;
+      buf = n > window.length ? Buffer.allocUnsafe(n) : window;
+      const length = Math.min(buf.length, fileSize - start);
+      let read = 0;
+      while (read < length) {
+        const bytes = fs.readSync(fd, buf, read, length - read, start + read);
+        if (!bytes) throw new RangeError('Truncated GGUF header');
+        read += bytes;
+      }
+      end = start + read;
+    }
+    const offset = p - start;
+    p += n;
+    return offset;
+  };
+  const u32 = () => { const at = take(4); return buf.readUInt32LE(at); };
+  const u64 = () => {
+    const at = take(8);
+    return buf.readUInt32LE(at) + buf.readUInt32LE(at + 4) * 2 ** 32;
+  };
+  const skip = (n) => {
+    if (n > fileSize - p) throw new RangeError('Truncated GGUF header');
+    p += n;
+  };
   const str = () => {
-    const n = u64();
-    if (p + n > buf.length) throw new RangeError('short');
-    return buf.toString('utf8', p, (p += n));
+    const n = u64(), at = take(n);
+    return buf.toString('utf8', at, at + n);
   };
   const value = (t) => {
     if (t === 8) return str();
     if (t === 9) {
       const et = u32(), n = u64();
-      if (et !== 8 && SCALAR[et]) { p += SCALAR[et] * n; if (p > buf.length) throw new RangeError('short'); return null; }
+      if (SCALAR[et]) { skip(SCALAR[et] * n); return null; }
+      if (et === 8 && n > 64) {
+        for (let i = 0; i < n; i++) skip(u64());
+        return null;
+      }
       const out = [];
       for (let i = 0; i < n; i++) { const v = value(et); if (n <= 64) out.push(v); }
       return n <= 64 ? out : null;
     }
     const s = SCALAR[t];
     if (!s) throw new Error(`bad gguf type ${t}`);
-    const v = t === 6 ? buf.readFloatLE(p) : t === 12 ? buf.readDoubleLE(p) : s === 8 ? Number(buf.readBigUInt64LE(p)) : s === 4 ? buf.readUInt32LE(p) : s === 2 ? buf.readUInt16LE(p) : buf[p];
-    p += s;
-    return v;
+    const at = take(s);
+    return t === 6 ? buf.readFloatLE(at) : t === 12 ? buf.readDoubleLE(at) : s === 8 ? Number(buf.readBigUInt64LE(at)) : s === 4 ? buf.readUInt32LE(at) : s === 2 ? buf.readUInt16LE(at) : buf[at];
   };
-  if (buf.toString('latin1', 0, 4) !== 'GGUF') throw new Error('not a GGUF file');
-  p = 4;
+  if (u32() !== 0x46554747) throw new Error('not a GGUF file');
   u32(); // version
   const nTensors = u64(), nKv = u64();
   const meta = {};
@@ -47,17 +75,12 @@ function parse(buf, fileSize) {
   return { meta, tensors };
 }
 
-/** Read header of one GGUF file; grows the read window until the header fits. */
+/** Read one shard's metadata and tensor directory without loading its weights. */
 export function readGguf(file) {
-  const size = fs.statSync(file).size;
   const fd = fs.openSync(file, 'r');
   try {
-    for (let win = 16 << 20; ; win *= 2) {
-      const buf = Buffer.alloc(Math.min(win, size));
-      fs.readSync(fd, buf, 0, buf.length, 0);
-      try { return { ...parse(buf, size), size }; }
-      catch (e) { if (!(e instanceof RangeError) || buf.length >= size) throw e; }
-    }
+    const size = fs.fstatSync(fd).size;
+    return { ...parse(fd, size), size };
   } finally { fs.closeSync(fd); }
 }
 

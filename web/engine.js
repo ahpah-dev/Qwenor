@@ -80,11 +80,12 @@ function draw() {
 
   <h3>Performance</h3>
   <div class="card">
-    <div class="row"><label>Automatic speed tuning</label><button class="ghost" id="tune" ${!st.binary || !s.model || busy || ready || tuning.running || st.install?.state === 'running' ? 'disabled' : ''}>Tune speed</button></div>
-    <small>Run with the engine stopped. Tests threads, expert caching and MTP at your selected context, then saves the fastest measured settings.</small>
+    <div class="btns">${[['decode','Tune generation'], ['prompt','Tune prompts']].map(([metric, label]) => `<button class="ghost" data-tune="${metric}" ${!st.binary || !s.model || busy || ready || tuning.running || st.install?.state === 'running' ? 'disabled' : ''}>${label}</button>`).join('')}</div>
+    <small>Stop the engine to tune. Generation tests threads, expert caching and MTP. Prompt tuning tests microbatch sizes on longer inputs.</small>
     ${tuning.step || tuning.message ? `<p role="status">${esc(tuning.step || tuning.message)}</p>` : ''}
     ${tuning.results?.length ? `<details><summary>Trial results</summary>${tuning.results.map(r => `<div class="row"><small>${esc(r.label)}</small><small>${esc(r.error || `Generation ${r.decode.toFixed(1)} · Prompt ${r.prompt.toFixed(1)} tok/s`)}</small></div>`).join('')}</details>` : ''}
     <div class="row"><label>Context window</label>${sel('ctx', [8192, 16384, 32768, 65536, 131072, 262144].map((v) => [v, `${v / 1024}K`]), s.ctx)}</div>
+    <div class="row"><label>Prompt microbatch (tokens)</label>${sel('ubatch', [...new Set([32, 128, 512, 1024, Number(s.ubatch)])].sort((a, b) => a - b).map(v => [v, v]), s.ubatch)}</div>
     <div class="row"><label>KV cache type</label>${sel('kvType', [['f16', 'f16 (best quality)'], ['q8_0', 'q8_0 (recommended)'], ['q4_0', 'q4_0 (smallest)']], s.kvType)}</div>
     <div class="row"><label>MTP speculative decoding</label><input type="checkbox" data-k="mtp" ${s.mtp ? 'checked' : ''}></div>
     <div class="row"><small>MTP helps when experts sit on the GPU; with CPU offload it can be slower. Use Benchmark to compare.</small></div>
@@ -110,7 +111,10 @@ function draw() {
   $('#start') && ($('#start').onclick = () => { logs = []; api('/api/engine/start', 'POST'); });
   $('#stop') && ($('#stop').onclick = () => api('/api/engine/stop', 'POST'));
   $('#bench') && ($('#bench').onclick = runBench);
-  $('#tune').onclick = () => api('/api/engine/tune', 'POST').then(refresh).catch(err => { bench = err.message; draw(); });
+  $('#drawer').querySelectorAll('[data-tune]').forEach(button => {
+    const route = button.dataset.tune === 'prompt' ? '/api/engine/tune/prompt' : '/api/engine/tune';
+    button.onclick = () => api(route, 'POST').then(refresh).catch(err => { bench = err.message; draw(); });
+  });
   if ($('#cancelTune')) $('#cancelTune').onclick = () => api('/api/engine/tune/cancel', 'POST').then(refresh);
   $('#projectDir').oninput = ev => { projectDir = ev.target.value; };
   $('#drawer').querySelectorAll('[data-agent]').forEach(button => { button.onclick = async () => {

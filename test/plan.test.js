@@ -17,6 +17,20 @@ test('reads metadata and exact tensor sizes', () => {
   assert.equal(g.tensors.find((x) => x.name === 'blk.0.ffn_down_exps.weight').bytes, 1024);
 });
 
+test('reads across GGUF header windows and skips large tokenizer arrays', () => {
+  const file = path.join(path.dirname(f), 'vocab.gguf');
+  const token = 'x'.repeat(300_000);
+  makeGguf(file, { vocabulary: [token, 'end'] });
+  assert.deepEqual(readGguf(file).meta['tokenizer.ggml.tokens'], [token, 'end']);
+  makeGguf(file, { vocabulary: [token, ...Array(64).fill('end')] });
+  const g = readGguf(file);
+  assert.equal(g.meta['tokenizer.ggml.tokens'], null);
+  assert.equal(g.meta['general.architecture'], 'qwen4');
+  assert.deepEqual(g.tensors, readGguf(f).tensors);
+  fs.truncateSync(file, 2048);
+  assert.throws(() => readGguf(file), /Truncated GGUF header/);
+});
+
 test('classifies experts, dense, engram and KV', () => {
   const m = inspectModel(f);
   assert.equal(m.blocks, 8);

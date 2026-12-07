@@ -12,7 +12,11 @@ const prompts = [
 ];
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
-async function measurePrompt(prompt, signal) {
+// Each trial processes the same four documents, with a different prefix per sample.
+const documents = prompts.map((question, i) => question + '\n' + Array.from({ length: 48 }, (_, j) =>
+  `Section ${i * 48 + j + 1}. ${prompts[(i + j) % prompts.length]}`).join('\n'));
+
+async function measurePrompt(prompt, signal, tokens) {
   const request = new AbortController();
   const cancel = () => request.abort(signal.reason);
   signal.throwIfAborted();
@@ -21,12 +25,12 @@ async function measurePrompt(prompt, signal) {
   try {
     const res = await fetch(`http://127.0.0.1:${LLAMA_PORT}/completion`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, n_predict: 64, ignore_eos: true, temperature: 0, seed: 42, cache_prompt: false }),
+      body: JSON.stringify({ prompt, n_predict: tokens, ignore_eos: true, temperature: 0, seed: 42, cache_prompt: false }),
       signal: request.signal,
     });
     if (!res.ok) throw Error(`llama-server benchmark returned HTTP ${res.status}.`);
     const { timings: t } = await res.json();
-    if (t?.predicted_n !== 64 || !(t.predicted_per_second > 0) || !(t.prompt_per_second > 0)) throw Error('Engine returned incomplete benchmark timings.');
+    if (t?.predicted_n !== tokens || !(t.predicted_per_second > 0) || !(t.prompt_per_second > 0)) throw Error('Engine returned incomplete benchmark timings.');
     return t;
   } finally {
     clearTimeout(timer);
@@ -34,16 +38,23 @@ async function measurePrompt(prompt, signal) {
   }
 }
 
-export async function benchmark(signal) {
+export async function benchmark(signal, metric = 'decode', ctx = 32768) {
   const samples = [];
-  for (const [i, prompt] of prompts.entries()) {
-    const timings = await measurePrompt(prompt, signal);
+  const prefill = metric === 'prompt';
+  // These documents are ASCII. One byte per token is a conservative context bound.
+  const inputs = prefill ? documents.map(doc => doc.slice(0, Math.max(1, ctx - 16))) : prompts;
+  for (const [i, prompt] of inputs.entries()) {
+    const timings = await measurePrompt(prompt, signal, prefill ? 8 : 64);
     if (i) samples.push(timings);
   }
   return { decode: median(samples.map(t => t.predicted_per_second)), prompt: median(samples.map(t => t.prompt_per_second)) };
 }
 
-export function candidates(s, plan) {
+export function candidates(s, plan, metric = 'decode') {
+  if (metric === 'prompt') {
+    const sizes = [s.ubatch, ...[32, 128, 512, 1024].filter(n => n <= s.ctx)];
+    return [...new Set(sizes)].map(ubatch => ({ ubatch }));
+  }
   const threads = s.threads || defaultThreads();
   const base = { threads: s.threads, moeCacheMiB: s.moeCacheMiB || 0, mtp: s.mtp };
   const choices = [base, { ...base, threads: Math.max(1, Math.floor(threads / 2)) }];
@@ -67,23 +78,24 @@ async function waitUntil(predicate, ms, signal) {
   }
 }
 
-async function tune(s, signal) {
+async function tune(s, signal, metric) {
   const initial = await makePlan(s);
   if (!initial) throw Error('Select a model first.');
-  const trials = candidates(s, initial);
+  const trials = candidates(s, initial, metric);
   const firstPass = trials.length;
   let best, bestCached;
   for (const [i, patch] of trials.entries()) {
     signal.throwIfAborted();
-    const label = `${patch.threads || defaultThreads()} threads · ${patch.moeCacheMiB} MiB cache · MTP ${patch.mtp ? 'on' : 'off'}`;
+    const label = metric === 'prompt' ? `Microbatch ${patch.ubatch}` :
+      `${patch.threads || defaultThreads()} threads · ${patch.moeCacheMiB} MiB cache · MTP ${patch.mtp ? 'on' : 'off'}`;
     tuning.step = `Trial ${i + 1}/${trials.length} · ${label}`;
     try {
       await engine.start({ ...s, ...patch });
       await waitUntil(() => engine.status !== 'starting', 300000, signal);
       if (engine.status !== 'ready') throw Error(engine.error || 'Engine did not start.');
-      const result = { label, ...await benchmark(signal) };
+      const result = { label, ...await benchmark(signal, metric, s.ctx) };
       tuning.results.push(result);
-      if (!best || result.decode > best.decode) best = { ...result, patch };
+      if (!best || result[metric] > best[metric]) best = { ...result, patch };
       if (patch.moeCacheMiB && (!bestCached || result.decode > bestCached.decode)) bestCached = { ...result, patch };
     } catch (err) {
       signal.throwIfAborted();
@@ -99,19 +111,20 @@ async function tune(s, signal) {
     }
   }
   signal.throwIfAborted();
-  const base = tuning.results[0].decode;
-  if (best.decode > base * 1.03) {
+  const base = tuning.results[0][metric];
+  const name = metric === 'prompt' ? 'Prompt processing' : 'Generation';
+  if (best[metric] > base * 1.03) {
     saveSettings(best.patch);
-    tuning.message = `Saved ${best.label}. Generation improved from ${base.toFixed(1)} to ${best.decode.toFixed(1)} tok/s.`;
-  } else tuning.message = `Kept current settings. Baseline ${base.toFixed(1)} tok/s. No trial improved it by over 3%.`;
+    tuning.message = `Saved ${best.label}. ${name} improved from ${base.toFixed(1)} to ${best[metric].toFixed(1)} tok/s.`;
+  } else tuning.message = `Kept current settings. ${name} baseline ${base.toFixed(1)} tok/s. No trial improved it by over 3%.`;
 }
 
-export function startTuning() {
+export function startTuning(metric = 'decode') {
   if (tuning.running || engine.proc || engine.status === 'starting') throw Error('Stop the engine before tuning.');
   controller = new AbortController();
   const { signal } = controller;
   Object.assign(tuning, { running: true, step: 'Planning trials…', results: [], message: '' });
-  tune(getSettings(), signal).catch(err => { tuning.message = signal.aborted ? 'Tuning cancelled.' : err.message; })
+  tune(getSettings(), signal, metric).catch(err => { tuning.message = signal.aborted ? 'Tuning cancelled.' : err.message; })
     .finally(() => { tuning.running = false; tuning.step = ''; });
 }
 

@@ -10,7 +10,7 @@ http.createServer((req, res) => {
   req.on('end', () => {
     if (req.url === '/completion') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ timings: { predicted_n: 64, predicted_per_second: 42.5, prompt_per_second: 310.2 } }));
+      return res.end(JSON.stringify({ timings: { predicted_n: JSON.parse(body).n_predict, predicted_per_second: 42.5, prompt_per_second: 310.2 } }));
     }
     const think = JSON.parse(body || '{}').chat_template_kwargs?.enable_thinking;
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });

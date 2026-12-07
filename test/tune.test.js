@@ -23,6 +23,25 @@ test('full-GPU models skip expert-cache trials and retain the baseline first', (
   assert.ok(choices.some(c => c.mtp));
 });
 
+test('prompt tuning compares unique microbatches against the current setting', () => {
+  const choices = candidates({ ubatch: 128, ctx: 512 }, {}, 'prompt');
+  assert.deepEqual(choices, [{ ubatch: 128 }, { ubatch: 32 }, { ubatch: 512 }]);
+});
+
+test('prompt trials measure uncached documents and leave room for the reply', async t => {
+  const seen = new Set();
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const { prompt, n_predict, cache_prompt } = JSON.parse(options.body);
+    seen.add(prompt);
+    assert.equal(cache_prompt, false);
+    assert.equal(n_predict, 8);
+    assert.ok(prompt.length > 512 && prompt.length + n_predict < 1024);
+    return Response.json({ timings: { predicted_n: n_predict, predicted_per_second: 20, prompt_per_second: 100 } });
+  });
+  assert.deepEqual(await benchmark(new AbortController().signal, 'prompt', 1024), { decode: 20, prompt: 100 });
+  assert.equal(seen.size, 4);
+});
+
 test('retuning a cached configuration also tries static layer placement', () => {
   const choices = candidates({ threads: 8, mtp: false, moeCacheMiB: 1024 }, { cpuBytes: 3 * 2 ** 30, cacheCapacityMiB: 1536 });
   assert.equal(choices[0].moeCacheMiB, 1024);

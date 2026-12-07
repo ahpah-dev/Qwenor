@@ -5,7 +5,7 @@ const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
 const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
 
 /** Synthetic GGUF: 8 layers, 1000-byte experts/layer, attn on layers 3 and 7 (kv dims 4+4). */
-export function makeGguf(file) {
+export function makeGguf(file, { vocabulary } = {}) {
   const t = [];
   let off = 0;
   const add = (name, dims, bytes) => { t.push({ name, dims, off, bytes }); off += Math.ceil(bytes / 32) * 32; };
@@ -16,6 +16,7 @@ export function makeGguf(file) {
   }
   add('per_layer_token_embd.weight', [8, 100], 4096);
   const kv = [['general.architecture', 8, str('qwen4')], ['qwen4.block_count', 4, u32(8)]];
+  if (vocabulary) kv.unshift(['tokenizer.ggml.tokens', 9, Buffer.concat([u32(8), u64(vocabulary.length), ...vocabulary.map(str)])]);
   const head = [Buffer.from('GGUF'), u32(3), u64(t.length), u64(kv.length)];
   for (const [k, ty, v] of kv) head.push(str(k), u32(ty), v);
   for (const x of t) head.push(str(x.name), u32(x.dims.length), ...x.dims.map(u64), u32(0), u64(x.off));
