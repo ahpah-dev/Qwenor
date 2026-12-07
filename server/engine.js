@@ -16,7 +16,7 @@ fs.mkdirSync(DATA, { recursive: true });
 
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
 const DEFAULTS = { llamaServer: process.env.LLAMA_SERVER || '', model: '', ctx: 32768, kvType: 'q8_0', ubatch: 512,
-  margin: 768, threads: 0, mtp: false, cpuMoeOverride: null };
+  margin: 256, threads: 0, mtp: false, cpuMoeOverride: null };
 
 export const getSettings = () => {
   try { return { ...DEFAULTS, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) }; } catch { return { ...DEFAULTS }; }

@@ -31,7 +31,7 @@ test('planner offloads fewer experts as VRAM shrinks and honors overrides', () =
   const s = { ctx: 1024, kvType: 'q8_0', ubatch: 512, margin: 0, threads: 4, mtp: false, cpuMoeOverride: null };
   const MiB = 1 << 20;
   const big = plan(m, s, { free: 10000 * MiB, total: 10000 * MiB });
-  const small = plan(m, s, { free: 700 * MiB + 4000, total: 10000 * MiB });
+  const small = plan(m, s, { free: 400 * MiB + 4000, total: 10000 * MiB });
   assert.equal(big.nCpuMoe, 0);
   assert.ok(small.nCpuMoe > 0 && small.nCpuMoe <= 8);
   assert.equal(plan(m, { ...s, cpuMoeOverride: 5 }, { free: 1e12, total: 1e12 }).gpuLayers, 3);

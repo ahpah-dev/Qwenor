@@ -35,7 +35,7 @@ export function plan(model, s, gpu, ram = os.totalmem()) {
   const L = model.blocks || experts.length;
   const perLayer = experts.length ? experts.reduce((a, b) => a + b, 0) / experts.length : 0;
   const kv = Math.ceil(model.kvPerToken * KV_BYTES[s.kvType] * s.ctx * 1.1) + 160 * MiB; // +10% indexer, +recurrent state
-  const compute = (500 + (s.ubatch / 512) * 250) * MiB;
+  const compute = (150 + (s.ubatch / 512) * 250) * MiB;
   const budget = gpu.free - s.margin * MiB - compute - model.dense - kv;
   const auto = perLayer ? Math.min(L, Math.max(0, L - Math.floor(budget / perLayer))) : 0;
   const nCpuMoe = s.cpuMoeOverride ?? auto;

@@ -25,7 +25,7 @@ const safePlan = async (s) => { try { return await makePlan(s); } catch (e) { re
 app.get('/api/state', wrap(async () => {
   const s = getSettings();
   const models = listModels();
-  if (!s.model && models.length) saveSettings({ model: (s.model = models[0].path) });
+  if (!models.some((m) => m.path === s.model) && models.length) saveSettings({ model: (s.model = models[0].path) });
   return { engine: engine.snapshot(), settings: s, gpu: await gpuInfo(), hw: hw(), binary: await findBinary(s), models, downloads: downloads(), install: installJob, plan: await safePlan(s), variants: Object.fromEntries(Object.entries(VARIANTS).map(([k, v]) => [k, v.label])) };
 }));
 app.put('/api/settings', wrap(async (req) => {
