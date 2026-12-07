@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { ROOT, LLAMA_PORT, engine, getSettings, saveSettings, findBinary, gpuInfo, listModels, makePlan, hw } from './engine.js';
-import { catalog, download, downloads, REPO } from './download.js';
+import { catalog, download, downloads, VARIANTS } from './download.js';
 import { listChats, getChat, saveChat, deleteChat } from './store.js';
 
 const PORT = +process.env.PORT || 3000;
@@ -25,7 +25,7 @@ app.get('/api/state', wrap(async () => {
   const s = getSettings();
   const models = listModels();
   if (!s.model && models.length) saveSettings({ model: (s.model = models[0].path) });
-  return { engine: engine.snapshot(), settings: s, gpu: await gpuInfo(), hw: hw(), binary: await findBinary(s), models, downloads: downloads(), plan: await safePlan(s), repo: REPO };
+  return { engine: engine.snapshot(), settings: s, gpu: await gpuInfo(), hw: hw(), binary: await findBinary(s), models, downloads: downloads(), plan: await safePlan(s), variants: Object.fromEntries(Object.entries(VARIANTS).map(([k, v]) => [k, v.label])) };
 }));
 app.put('/api/settings', wrap(async (req) => {
   const s = saveSettings(req.body);
@@ -42,8 +42,8 @@ app.get('/api/engine/events', (req, res) => {
   req.on('close', () => { engine.off('log', onLog); engine.off('status', onStatus); });
 });
 
-app.get('/api/catalog', wrap(async () => ({ repo: REPO, quants: await catalog() })));
-app.post('/api/download', wrap(async (req) => { download(req.body.quant); return {}; }));
+app.get('/api/catalog', wrap(async (req) => ({ repo: (VARIANTS[req.query.variant] || VARIANTS.standard).repo, quants: await catalog(req.query.variant) })));
+app.post('/api/download', wrap(async (req) => { download(req.body.variant, req.body.quant); return {}; }));
 
 app.get('/api/chats', wrap(async () => listChats()));
 app.get('/api/chats/:id', wrap(async (req) => getChat(req.params.id)));

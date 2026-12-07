@@ -25,10 +25,12 @@ npm start          # http://localhost:3000
 Open the app, click the engine card (bottom left), then:
 
 1. Set the path to `llama-server` (or put it on `PATH`).
-2. **Download Qwen4-35B-A3B**: the recommended quant for your VRAM/RAM is flagged, or drop any `.gguf` into `./models`.
+2. **Download a model**: pick the standard **Qwen4-35B-A3B** (Unsloth) or the built-in **Uncensored** variant (community abliterated build, [SC117/Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)). The quant that suits your VRAM/RAM is flagged. Or drop any `.gguf` into `./models`.
 3. **Start engine**, then chat. Use **Benchmark** to measure tok/s.
 
 Environment: `PORT` (3000), `LLAMA_PORT` (8181), `LLAMA_SERVER`, `QWENOR_MODELS`, `QWENOR_MODEL_DIRS`, `QWENOR_DATA`, `HF_TOKEN`.
+
+> The uncensored variant is a third-party fine-tune with refusal behavior removed. It is not made or endorsed by the Qwen team; you are responsible for how you use its output.
 
 ## Tuning tips (12 GB)
 

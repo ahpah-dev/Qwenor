@@ -6,7 +6,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const subs = [];
 export const onEngine = (fn) => subs.push(fn);
 const emit = () => subs.forEach((f) => f());
-let open = false, logs = [], catalog = null, bench = '';
+let fast = false, open = false, logs = [], catalog = null, bench = '';
 
 export async function api(url, method = 'GET', body) {
   const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
@@ -18,7 +18,8 @@ export async function api(url, method = 'GET', body) {
 export async function refresh() {
   try { Object.assign(st, await api('/api/state')); } catch { return; }
   emit();
-  if (open && !document.activeElement?.closest('#drawer')) draw();
+  if (open && !['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) draw();
+  if (!fast && st.downloads?.some((d) => d.state === 'running')) { fast = true; setTimeout(() => { fast = false; refresh(); }, 1500); }
 }
 
 const es = new EventSource('/api/engine/events');
@@ -45,7 +46,6 @@ function draw() {
   const gUsed = gpu ? (gpu.used / gpu.total) * 100 : 0;
   const planOk = p && !p.error;
   const layers = planOk ? Array.from({ length: p.layers }, (_, i) => `<i class="${i >= p.nCpuMoe ? 'g' : ''}" title="Layer ${i + 1}: experts on ${i >= p.nCpuMoe ? 'GPU' : 'CPU'}"></i>`).join('') : '';
-  const dl = st.downloads.filter((d) => d.state === 'running');
   $('#drawer').innerHTML = `
   <h2>Engine <button class="icon-btn" id="dClose"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></h2>
   <div class="card">
@@ -65,8 +65,8 @@ function draw() {
     <input type="text" id="bin" placeholder="auto-detect from PATH" value="${esc(s.llamaServer)}">
     <div class="row"><small>${st.binary ? `Found: ${esc(st.binary)}` : '<span class="err">Not found.</span> Build llama.cpp (CUDA 12.8+ / 13 for Blackwell) and set the path to llama-server.'}</small></div>
     <div class="row"><label>Model</label>${models.length ? sel('model', models.map((m) => [m.path, `${m.name} (${GB(m.size)} GB)`]), s.model) : '<small>No .gguf found in ./models</small>'}</div>
-    <div class="btns"><button class="ghost" id="getModel">Download Qwen4-35B-A3B…</button></div>
-    <div id="dlBox">${dlHtml(dl)}</div>
+    <div class="btns">${Object.entries(st.variants || {}).map(([k, l]) => `<button class="ghost" data-v="${k}">Download ${l}…</button>`).join('')}</div>
+    <div id="dlBox">${dlBox()}</div>
   </div>
 
   <h3>Performance</h3>
@@ -97,7 +97,8 @@ function draw() {
   $('#stop') && ($('#stop').onclick = () => api('/api/engine/stop', 'POST'));
   $('#bench') && ($('#bench').onclick = runBench);
   $('#bin').onchange = (ev) => save({ llamaServer: ev.target.value.trim() }).then(refresh);
-  $('#getModel').onclick = showCatalog;
+  $('#dlBox').onclick = async (ev) => { const q = ev.target.dataset.q; if (q) { await api('/api/download', 'POST', { variant: catalog.variant, quant: q }); refresh(); } };
+  $('#drawer').querySelectorAll('[data-v]').forEach((b) => (b.onclick = () => showCatalog(b.dataset.v)));
   $('#drawer').querySelectorAll('[data-k]').forEach((el) => (el.onchange = () => {
     const k = el.dataset.k, v = el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? null : +el.value) : el.value;
     save({ [k]: ['ctx', 'ubatch'].includes(k) ? +v : k === 'cpuMoeOverride' ? v : v ?? 0 });
@@ -105,29 +106,34 @@ function draw() {
   const L = $('#logs'); L.scrollTop = 1e9;
 }
 
-const dlHtml = (dl) => dl.map((d) => `<div class="row"><small>${esc(d.quant)}: ${GB(d.done)} / ${GB(d.total)} GB</small></div><div class="bar"><i style="width:${d.total ? (d.done / d.total) * 100 : 0}%"></i></div>`).join('')
+const dlHtml = (dl) => dl.map((d) => `<div class="row"><small>${esc(d.repo.split('/')[1])} ${esc(d.quant)}: ${GB(d.done)} / ${GB(d.total)} GB</small></div><div class="bar"><i style="width:${d.total ? (d.done / d.total) * 100 : 0}%"></i></div>`).join('')
   + st.downloads.filter((d) => d.state === 'error').map((d) => `<div class="err-box">${esc(d.quant)}: ${esc(d.error)}</div>`).join('');
 
-async function showCatalog() {
-  const box = $('#dlBox');
-  box.innerHTML = '<small>Loading quants…</small>';
-  try { catalog = await api('/api/catalog'); } catch (e) { box.innerHTML = `<div class="err-box">${esc(e.message)}</div>`; return; }
+async function showCatalog(variant) {
+  catalog = { loading: true };
+  draw();
+  try { catalog = { ...(await api(`/api/catalog?variant=${variant}`)), variant }; } catch (e) { catalog = { error: e.message }; }
+  draw();
+}
+
+/** Catalog rows (with live progress) or plain active-download bars. State lives in module vars so the periodic redraw can't wipe it. */
+function dlBox() {
+  if (!catalog) return dlHtml(st.downloads.filter((d) => d.state === 'running'));
+  if (catalog.loading) return '<small>Loading quants…</small>';
+  if (catalog.error) return `<div class="err-box">${esc(catalog.error)}</div>`;
   // Recommend the largest quant whose CPU-side share fits ~80% of RAM.
   const vram = st.gpu?.total || 12 * 2 ** 30;
-  const fits = catalog.quants.filter((q) => q.core && q.core - 0.8 * vram <= st.hw.ram * 0.8);
-  const rec = fits.sort((a, b) => b.core - a.core)[0]?.quant;
-  box.innerHTML = catalog.quants.map((q) => `<div class="row"><span>${esc(q.quant)} ${q.quant === rec ? '<b style="color:var(--ok)">· recommended</b>' : ''}<br><small>${q.size ? `${GB(q.core)} GB weights + ${GB(q.size - q.core)} GB SSD engram` : 'size unavailable'}</small></span><button class="ghost" data-q="${q.quant}">Download</button></div>`).join('');
-  box.onclick = async (ev) => {
-    const q = ev.target.dataset.q; if (!q) return;
-    await api('/api/download', 'POST', { quant: q });
-    const t = setInterval(async () => {
-      await refresh();
-      const d = st.downloads.find((x) => x.quant === q);
-      box.innerHTML = dlHtml(d ? [d] : []);
-      if (d?.state !== 'running') { clearInterval(t); if (d?.state === 'done') { await save({ model: d.path }); refresh(); } }
-    }, 1500);
-  };
+  const rec = catalog.quants.filter((q) => q.core && q.core - 0.8 * vram <= st.hw.ram * 0.65).sort((x, y) => y.core - x.core)[0]?.quant;
+  return catalog.quants.map((q) => {
+    const d = st.downloads.find((x) => x.quant === q.quant && x.repo === catalog.repo);
+    const act = d?.state === 'running' ? dlHtml([d]) : d?.state === 'done' ? '<small>Downloaded</small>' : `<button class="ghost" data-q="${q.quant}">Download</button>`;
+    return `<div class="row"><span>${esc(q.quant)} ${q.quant === rec ? '<b style="color:var(--ok)">· recommended</b>' : ''}<br><small>${q.size ? `${GB(q.core)} GB weights + ${GB(q.size - q.core)} GB SSD engram` : 'size unavailable'}</small></span><span style="min-width:150px">${act}</span></div>`;
+  }).join('') + st.downloads.filter((d) => d.state === 'error').map((d) => `<div class="err-box">${esc(d.quant)}: ${esc(d.error)}</div>`).join('');
 }
+
+// Select a model as soon as its download finishes.
+const applied = new Set();
+onEngine(() => st.downloads.filter((d) => d.state === 'done' && d.path && !applied.has(d.path)).forEach((d) => { applied.add(d.path); save({ model: d.path }).then(refresh); }));
 
 async function runBench() {
   bench = 'Running…'; draw();
