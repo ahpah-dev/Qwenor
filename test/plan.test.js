@@ -40,3 +40,34 @@ test('planner offloads fewer experts as VRAM shrinks and honors overrides', () =
   assert.ok(!args.includes('--spec-type'));
   assert.ok(buildArgs('m.gguf', { ...s, mtp: true }, small, 1).includes('draft-mtp'));
 });
+
+test('budgets the GPU expert cache after fitting the exact resident layers', () => {
+  const MiB = 2 ** 20;
+  const model = { blocks: 4, dense: 0, engram: 0, kvPerToken: 0, expertByLayer: new Map([[0, 120*MiB], [2, 60*MiB], [3, 80*MiB]]) };
+  const settings = { ctx: 8192, margin: 0, ubatch: 512, kvType: 'q8_0', moeCacheMiB: 80 };
+  const gpu = { free: (560 + 190) * MiB };
+  const p = plan(model, settings, gpu);
+  assert.equal(p.nCpuMoe, 3);
+  assert.equal(p.gpuExpertBytes / MiB, 80);
+  assert.equal(p.cpuBytes / MiB, 180);
+  assert.equal(p.moeCacheMiB, 80);
+  assert.ok(p.vram <= gpu.free);
+  const args = buildArgs(f, settings, p, 8123);
+  assert.equal(args[args.indexOf('--moe-cache-mib') + 1], '80');
+  assert.equal(args[args.indexOf('--load-mode') + 1], 'auto');
+  const full = plan(model, settings, { free: 4096 * MiB });
+  assert.equal(full.nCpuMoe, 0);
+  assert.equal(full.moeCacheMiB, 0);
+  const forced = plan(model, { ...settings, cpuMoeOverride: 1 }, gpu);
+  assert.equal(forced.moeCacheMiB, 50);
+  assert.equal(forced.cacheCapacityMiB, 50);
+  const cpuOnly = plan(model, { ...settings, cpuMoeOverride: 4, moeCacheMiB: 0 }, gpu);
+  assert.equal(cpuOnly.cacheCapacityMiB, 190);
+});
+
+test('reuses GGUF metadata until the file changes', () => {
+  const before = inspectModel(f);
+  assert.equal(inspectModel(f), before);
+  fs.appendFileSync(f, Buffer.alloc(32));
+  assert.equal(inspectModel(f).engram, before.engram + 32);
+});

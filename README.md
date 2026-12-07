@@ -26,7 +26,19 @@ Open the app, click the engine card (bottom left), then:
 
 1. Wait for the engine install to finish (first launch only).
 2. **Download a model**: pick the standard **Qwen4-35B-A3B** (Unsloth) or the built-in **Uncensored** variant (community abliterated build, [SC117/Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)). The quant that suits your VRAM/RAM is flagged. Or drop any `.gguf` into `./models`.
-3. **Start engine**, then chat. Use **Benchmark** to measure tok/s.
+3. **Start engine**, then chat. **Benchmark** shows median generation and prompt-processing speeds across three different 64-token completions after warm-up.
+
+### Tune inference speed
+
+With the engine stopped, choose **Engine → Performance → Tune speed**. Qwenor reloads the model for each trial. It compares your current settings with other CPU thread counts, GPU expert-cache sizes for partly offloaded MoE models, and MTP. On a cache winner it also tries combining that cache with speculative decoding. Allow several minutes. A completed run saves the fastest configuration when its median generation speed beats the baseline by more than 3%. Start the engine to use it. Cancel keeps your previous settings.
+
+The tuner preserves your model, context length, KV precision and CPU layer override. **GPU expert cache (MiB)** can also be set manually. The planner reserves space for this cache alongside the permanently resident experts. Run the tuner again after changing model, context or hardware.
+
+### Connect a coding agent
+
+Start the engine, open **Engine → Coding agents**, enter the project folder you want the agent to work in, and click **Claude Code**, **Pi**, **Qwen Code**, or **OpenCode**. Qwenor launches the installed CLI in a new terminal on the host. The project folder defaults to the directory where Qwenor started. Each CLI must be on the server's PATH.
+
+The connectors use the loaded model's `qwenor` alias and the configured `LLAMA_PORT`. Claude Code uses llama-server's native Anthropic Messages endpoint. Pi, Qwen Code and OpenCode use its OpenAI-compatible endpoint. Qwenor keeps agent profiles in `data/agents` (or under `QWENOR_DATA`). An agent may ask you to trust the project on first launch.
 
 Environment: `PORT` (3000), `LLAMA_PORT` (8181), `LLAMA_SERVER`, `QWENOR_MODELS`, `QWENOR_MODEL_DIRS`, `QWENOR_DATA`, `HF_TOKEN`.
 
