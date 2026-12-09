@@ -7,6 +7,7 @@ const subs = [];
 export const onEngine = (fn) => subs.push(fn);
 const emit = () => subs.forEach((f) => f());
 let fast = false, open = false, logs = [], catalog = null, bench = '';
+let benchmarking = false, connecting = '', agentMessage = '', projectDir = null;
 
 export async function api(url, method = 'GET', body) {
   const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
@@ -42,7 +43,7 @@ const sel = (key, opts, cur) => `<select data-k="${key}">${opts.map(([v, l]) => 
 function draw() {
   const { engine: e, settings: s, gpu, plan: p, models } = st;
   if (!e || !s) return;
-  const busy = e.status === 'starting' || e.status === 'stopping', ready = e.status === 'ready';
+  const tuning = st.tuning || {}, busy = e.status === 'starting' || e.status === 'stopping', ready = e.status === 'ready';
   const gUsed = gpu ? (gpu.used / gpu.total) * 100 : 0;
   const planOk = p && !p.error;
   const layers = planOk ? Array.from({ length: p.layers }, (_, i) => `<i class="${i >= p.nCpuMoe ? 'g' : ''}" title="Layer ${i + 1}: experts on ${i >= p.nCpuMoe ? 'GPU' : 'CPU'}"></i>`).join('') : '';
@@ -53,10 +54,18 @@ function draw() {
     ${gpu ? `<div class="bar"><i style="width:${gUsed}%"></i></div><div class="row"><small>${GB(gpu.used)} / ${GB(gpu.total)} GB VRAM · ${gpu.util}% util · ${gpu.temp}°C</small><small>${GB(st.hw.ram)} GB RAM</small></div>` : ''}
     ${e.error ? `<div class="err-box">${esc(e.error)}</div>` : ''}
     <div class="btns">
-      ${ready || busy ? `<button class="primary danger" id="stop" ${e.status === 'stopping' ? 'disabled' : ''}>Stop engine</button>` : `<button class="primary" id="start" ${!st.binary || !s.model ? 'disabled' : ''}>Start engine</button>`}
-      ${ready ? '<button class="ghost" id="bench">Benchmark</button>' : ''}
+      ${tuning.running ? '<button class="ghost" id="cancelTune">Cancel tuning</button>' : ready || busy ? `<button class="primary danger" id="stop" ${e.status === 'stopping' ? 'disabled' : ''}>Stop engine</button>` : `<button class="primary" id="start" ${!st.binary || !s.model ? 'disabled' : ''}>Start engine</button>`}
+      ${ready && !tuning.running ? `<button class="ghost" id="bench" ${benchmarking ? 'disabled' : ''}>Benchmark</button>` : ''}
     </div>
-    ${bench ? `<div class="row"><small>${bench}</small></div>` : ''}
+    ${bench ? `<div class="row"><small>${esc(bench)}</small></div>` : ''}
+  </div>
+
+  <h3>Coding agents</h3>
+  <div class="card">
+    <label for="projectDir">Project folder</label>
+    <input type="text" id="projectDir" value="${esc(projectDir ?? st.projectDir ?? '')}">
+    <div class="btns">${Object.entries(st.agents || {}).map(([id, name]) => `<button class="ghost" data-agent="${esc(id)}" ${!ready || tuning.running || connecting ? 'disabled' : ''}>${connecting === id ? 'Opening…' : esc(name)}</button>`).join('')}</div>
+    <div class="row"><small role="status">${esc(agentMessage || (ready ? 'Choose an installed agent to open it with this model.' : 'Start the engine to connect an agent.'))}</small></div>
   </div>
 
   <h3>Setup</h3>
@@ -71,11 +80,17 @@ function draw() {
 
   <h3>Performance</h3>
   <div class="card">
+    <div class="btns">${[['decode','Tune generation'], ['prompt','Tune prompts']].map(([metric, label]) => `<button class="ghost" data-tune="${metric}" ${!st.binary || !s.model || busy || ready || tuning.running || st.install?.state === 'running' ? 'disabled' : ''}>${label}</button>`).join('')}</div>
+    <small>Stop the engine to tune. Generation tests threads, expert caching and MTP. Prompt tuning tests microbatch sizes on longer inputs.</small>
+    ${tuning.step || tuning.message ? `<p role="status">${esc(tuning.step || tuning.message)}</p>` : ''}
+    ${tuning.results?.length ? `<details><summary>Trial results</summary>${tuning.results.map(r => `<div class="row"><small>${esc(r.label)}</small><small>${esc(r.error || `Generation ${r.decode.toFixed(1)} · Prompt ${r.prompt.toFixed(1)} tok/s`)}</small></div>`).join('')}</details>` : ''}
     <div class="row"><label>Context window</label>${sel('ctx', [8192, 16384, 32768, 65536, 131072, 262144].map((v) => [v, `${v / 1024}K`]), s.ctx)}</div>
+    <div class="row"><label>Prompt microbatch (tokens)</label>${sel('ubatch', [...new Set([32, 128, 512, 1024, Number(s.ubatch)])].sort((a, b) => a - b).map(v => [v, v]), s.ubatch)}</div>
     <div class="row"><label>KV cache type</label>${sel('kvType', [['f16', 'f16 (best quality)'], ['q8_0', 'q8_0 (recommended)'], ['q4_0', 'q4_0 (smallest)']], s.kvType)}</div>
     <div class="row"><label>MTP speculative decoding</label><input type="checkbox" data-k="mtp" ${s.mtp ? 'checked' : ''}></div>
     <div class="row"><small>MTP helps when experts sit on the GPU; with CPU offload it can be slower. Use Benchmark to compare.</small></div>
     <div class="row"><label>CPU threads <small>(0 = auto)</small></label><input type="number" data-k="threads" min="0" value="${s.threads}"></div>
+    <div class="row"><label>GPU expert cache (MiB)</label><input type="number" data-k="moeCacheMiB" min="0" step="256" value="${s.moeCacheMiB || 0}"></div>
     <div class="row"><label>VRAM safety margin (MiB)</label><input type="number" data-k="margin" min="0" step="64" value="${s.margin}"></div>
     <div class="row"><label>Experts on CPU (layers) <small>blank = auto</small></label><input type="number" data-k="cpuMoeOverride" min="0" value="${s.cpuMoeOverride ?? ''}"></div>
   </div>
@@ -84,7 +99,7 @@ function draw() {
   <div class="card">${!p ? '<small>Select a model to see the plan.</small>' : p.error ? `<div class="err-box">${esc(p.error)}</div>` : `
     <div class="layers">${layers}</div>
     <div class="legend"><span><b style="background:var(--brand)"></b>Experts on GPU: ${p.gpuLayers}</span><span><b style="background:var(--cpu)"></b>On CPU: ${p.nCpuMoe}</span></div>
-    <div class="row"><small>GPU: ${GB(p.vram)} GB (dense ${GB(p.dense)} + KV ${GB(p.kv)} + experts ${GB(p.gpuLayers * p.perLayer)})</small><small>RAM: ${GB(p.cpuBytes)} GB</small></div>
+    <div class="row"><small>GPU: ${GB(p.vram)} GB (dense ${GB(p.dense)} + KV ${GB(p.kv)} + experts ${GB(p.gpuExpertBytes)} + expert cache ${p.moeCacheMiB} MiB)</small><small>RAM: ${GB(p.cpuBytes)} GB</small></div>
     <div class="row"><small>Engram table ${GB(p.engram)} GB stays on SSD (lazy mmap).</small></div>
     ${p.warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}
     <details><summary style="cursor:pointer;color:var(--muted);font-size:13px">Command line</summary><div class="cmd">llama-server ${esc(p.args.join(' '))}</div></details>`}
@@ -96,6 +111,19 @@ function draw() {
   $('#start') && ($('#start').onclick = () => { logs = []; api('/api/engine/start', 'POST'); });
   $('#stop') && ($('#stop').onclick = () => api('/api/engine/stop', 'POST'));
   $('#bench') && ($('#bench').onclick = runBench);
+  $('#drawer').querySelectorAll('[data-tune]').forEach(button => {
+    const route = button.dataset.tune === 'prompt' ? '/api/engine/tune/prompt' : '/api/engine/tune';
+    button.onclick = () => api(route, 'POST').then(refresh).catch(err => { bench = err.message; draw(); });
+  });
+  if ($('#cancelTune')) $('#cancelTune').onclick = () => api('/api/engine/tune/cancel', 'POST').then(refresh);
+  $('#projectDir').oninput = ev => { projectDir = ev.target.value; };
+  $('#drawer').querySelectorAll('[data-agent]').forEach(button => { button.onclick = async () => {
+    connecting = button.dataset.agent; agentMessage = ''; draw();
+    try { agentMessage = (await api(`/api/agents/${connecting}/connect`, 'POST', { cwd: projectDir ?? st.projectDir })).message; }
+    catch (err) { agentMessage = err.message; }
+    finally { connecting = ''; draw(); }
+  }; });
+  if (tuning.running) $('#drawer').querySelectorAll('[data-k], #bin, #install').forEach(el => { el.disabled = true; });
   $('#install').onclick = () => api('/api/engine/install', 'POST').then(refresh);
   $('#bin').onchange = (ev) => save({ llamaServer: ev.target.value.trim() }).then(refresh);
   $('#dlBox').onclick = async (ev) => { const q = ev.target.dataset.q; if (q) { await api('/api/download', 'POST', { variant: catalog.variant, quant: q }); refresh(); } };
@@ -142,14 +170,13 @@ function dlBox() {
 
 // Select a model as soon as its download finishes.
 const applied = new Set();
-onEngine(() => st.downloads.filter((d) => d.state === 'done' && d.path && !applied.has(d.path)).forEach((d) => { applied.add(d.path); save({ model: d.path }).then(refresh); }));
+onEngine(() => !st.tuning?.running && st.downloads.filter((d) => d.state === 'done' && d.path && !applied.has(d.path)).forEach((d) => { applied.add(d.path); save({ model: d.path }).then(refresh); }));
 
 async function runBench() {
-  bench = 'Running…'; draw();
-  const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ effort: 'off', max_tokens: 200, messages: [{ role: 'user', content: 'Write a 150-word story about a robot learning to paint.' }] }) });
-  const txt = await r.text();
-  const line = txt.split('\n').reverse().find((l) => l.includes('"timings"'));
-  const t = line && JSON.parse(line.slice(6)).timings;
-  bench = t ? `Generation ${t.predicted_per_second.toFixed(1)} tok/s · Prompt ${t.prompt_per_second.toFixed(0)} tok/s` : 'Benchmark failed.';
-  draw();
+  benchmarking = true; bench = 'Benchmark running…'; draw();
+  try {
+    const t = await api('/api/engine/benchmark', 'POST');
+    bench = `Generation ${t.decode.toFixed(1)} tok/s · Prompt ${t.prompt.toFixed(1)} tok/s · median of 3 warm runs`;
+  } catch (err) { bench = err.message; }
+  finally { benchmarking = false; draw(); }
 }

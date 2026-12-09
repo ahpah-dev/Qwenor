@@ -1,7 +1,10 @@
 import express from 'express';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { ROOT, LLAMA_PORT, engine, getSettings, saveSettings, findBinary, gpuInfo, listModels, makePlan, hw } from './engine.js';
+import { DATA, ROOT, LLAMA_PORT, engine, getSettings, saveSettings, findBinary, gpuInfo, listModels, makePlan, hw } from './engine.js';
+import { agents, connectAgent } from './agents.js';
+import { benchmark, cancelTuning, startTuning, tuning } from './tune.js';
+import { MODEL_ALIAS } from './plan.js';
 import { install, job as installJob } from './install.js';
 import { catalog, download, downloads, VARIANTS } from './download.js';
 import { listChats, getChat, saveChat, deleteChat } from './store.js';
@@ -20,14 +23,43 @@ app.use((req, res, next) => {
 const wrap = (fn) => async (req, res) => {
   try { res.json(await fn(req)); } catch (e) { res.status(500).json({ error: e.message }); }
 };
-const safePlan = async (s) => { try { return await makePlan(s); } catch (e) { return { error: e.message }; } };
+const safePlan = async (s, gpu) => { try { return await makePlan(s, gpu); } catch (e) { return { error: e.message }; } };
 
 app.get('/api/state', wrap(async () => {
   const s = getSettings();
   const models = listModels();
   if (!models.some((m) => m.path === s.model) && models.length) saveSettings({ model: (s.model = models[0].path) });
-  return { engine: engine.snapshot(), settings: s, gpu: await gpuInfo(), hw: hw(), binary: await findBinary(s), models, downloads: downloads(), install: installJob, plan: await safePlan(s), variants: Object.fromEntries(Object.entries(VARIANTS).map(([k, v]) => [k, v.label])) };
+  const [gpu, binary] = await Promise.all([gpuInfo(), findBinary(s)]);
+  return { engine: engine.snapshot(), settings: s, gpu, hw: hw(), binary, models, downloads: downloads(), install: installJob, tuning, agents: Object.fromEntries(agents), projectDir: process.cwd(), plan: await safePlan(s, gpu), variants: Object.fromEntries(Object.entries(VARIANTS).map(([k, v]) => [k, v.label])) };
 }));
+app.post('/api/engine/tune/cancel', wrap(() => { cancelTuning(); return {}; }));
+app.use(['/api/settings', '/api/engine/start', '/api/engine/stop', '/api/engine/install', '/api/engine/benchmark', '/api/agents', '/api/chat'], (req, res, next) => {
+  if (tuning.running) return res.status(409).json({ error: 'Speed tuning is using the engine.' });
+  next();
+});
+const tuneEngine = (metric) => (_req, res) => {
+  if (installJob.state === 'running') return res.status(409).json({ error: 'Wait for engine installation to finish.' });
+  try { startTuning(metric); res.json({}); }
+  catch (e) { res.status(409).json({ error: e.message }); }
+};
+app.post('/api/engine/tune', tuneEngine('decode'));
+app.post('/api/engine/tune/prompt', tuneEngine('prompt'));
+app.post('/api/engine/benchmark', async (_req, res) => {
+  if (engine.status !== 'ready') return res.status(409).json({ error: 'Start the engine first.' });
+  const ac = new AbortController();
+  res.on('close', () => ac.abort());
+  try { res.json(await benchmark(ac.signal)); }
+  catch (e) { if (!res.destroyed) res.status(502).json({ error: e.message }); }
+});
+app.post('/api/agents/:id/connect', async (req, res) => {
+  if (!agents.has(req.params.id)) return res.status(404).json({ error: 'Unknown agent.' });
+  if (!req.is('application/json')) return res.status(415).json({ error: 'Send a JSON request.' });
+  if (engine.status !== 'ready') return res.status(409).json({ error: 'Start the engine before connecting an agent.' });
+  try {
+    const ctx = Number(engine.args[engine.args.indexOf('-c') + 1]);
+    res.json(await connectAgent(req.params.id, { port: LLAMA_PORT, ctx, data: DATA, cwd: req.body?.cwd || process.cwd() }));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
 app.put('/api/settings', wrap(async (req) => {
   const s = saveSettings(req.body);
   return { settings: s, plan: await safePlan(s) };
@@ -63,7 +95,7 @@ app.post('/api/chat', async (req, res) => {
   const { messages, effort = 'high', max_tokens } = req.body;
   const think = effort !== 'off';
   const body = {
-    model: 'qwen4-35b-a3b', messages, stream: true, stream_options: { include_usage: true }, max_tokens,
+    model: MODEL_ALIAS, messages, stream: true, stream_options: { include_usage: true }, max_tokens,
     ...(think ? SAMPLING.think : SAMPLING.fast),
     chat_template_kwargs: { enable_thinking: think, ...(think && { reasoning_effort: effort }) },
   };

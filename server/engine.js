@@ -16,7 +16,7 @@ fs.mkdirSync(DATA, { recursive: true });
 
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
 const DEFAULTS = { llamaServer: process.env.LLAMA_SERVER || '', model: '', ctx: 32768, kvType: 'q8_0', ubatch: 512,
-  margin: 256, threads: 0, mtp: false, cpuMoeOverride: null };
+  margin: 256, threads: 0, mtp: false, moeCacheMiB: 0, cpuMoeOverride: null };
 
 export const getSettings = () => {
   try { return { ...DEFAULTS, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) }; } catch { return { ...DEFAULTS }; }
@@ -78,13 +78,13 @@ export function listModels() {
   return out;
 }
 
-export async function makePlan(s = getSettings()) {
+export async function makePlan(s = getSettings(), gpu = undefined) {
   if (!s.model || !fs.existsSync(s.model)) return null;
-  const gpu = (await gpuInfo()) || { free: 12 << 30, total: 12 << 30 };
-  if (engine.status === 'ready' || engine.status === 'starting') gpu.free = gpu.total; // our own process holds VRAM: plan against the whole card
+  gpu = (gpu === undefined ? await gpuInfo() : gpu) || { free: 12 * 2 ** 30, total: 12 * 2 ** 30 };
+  if (engine.proc && engine.launchFree != null) gpu = { ...gpu, free: engine.launchFree };
   const model = inspectModel(s.model);
   const p = plan(model, s, gpu);
-  return { ...p, args: buildArgs(s.model, s, p, LLAMA_PORT), arch: model.arch };
+  return { ...p, args: buildArgs(s.model, s, p, LLAMA_PORT), arch: model.arch, free: gpu.free };
 }
 
 class Engine extends EventEmitter {
@@ -92,39 +92,55 @@ class Engine extends EventEmitter {
   log(line) { this.logs.push(line); if (this.logs.length > 600) this.logs.shift(); this.emit('log', line); }
   set(status, error = '') { this.status = status; this.error = error; this.emit('status'); }
 
-  async start() {
-    if (this.proc) return;
-    const s = getSettings();
+  async start(s = getSettings()) {
+    if (this.proc || this.status === 'starting') return;
+    this.set('starting');
+    const attempt = this.attempt = Symbol();
+    try {
+      await fetch(`http://127.0.0.1:${LLAMA_PORT}/health`, { signal: AbortSignal.timeout(1000) });
+      if (this.attempt === attempt) this.set('error', `Port ${LLAMA_PORT} already has a server. Stop it or choose another LLAMA_PORT.`);
+      return;
+    } catch { /* port available */ }
     const bin = await findBinary(s);
+    if (this.attempt !== attempt) return;
     if (!bin) return this.set('error', 'llama-server not found. Set its path in Engine settings or add it to PATH.');
     let p;
-    try { p = await makePlan(s); } catch (e) { return this.set('error', `Cannot read model: ${e.message}`); }
+    try { p = await makePlan(s); } catch (e) {
+      if (this.attempt === attempt) this.set('error', `Cannot read model: ${e.message}`);
+      return;
+    }
+    if (this.attempt !== attempt) return;
     if (!p) return this.set('error', 'Select a model first.');
     this.args = p.args; this.logs = []; this.startedAt = Date.now();
-    this.set('starting');
+    this.launchFree = p.free;
     this.log(`$ ${bin} ${p.args.join(' ')}`);
     let proc;
     try { proc = this.proc = spawn(bin, p.args, { windowsHide: true, cwd: path.dirname(bin), env: { ...process.env, LD_LIBRARY_PATH: path.dirname(bin) }, shell: /\.(cmd|bat)$/i.test(bin) }); }
     catch (e) { return this.set('error', e.message); }
     const feed = (b) => b.toString().split(/\r?\n/).filter(Boolean).forEach((l) => this.log(l));
     proc.stdout.on('data', feed); proc.stderr.on('data', feed);
-    proc.on('error', (e) => { this.proc = null; this.set('error', e.message); });
+    proc.on('error', (e) => { clearInterval(this.poll); this.proc = null; this.set('error', e.message); });
     proc.on('exit', (code) => {
       this.proc = null; clearInterval(this.poll);
       if (this.status !== 'stopped') this.set(this.status === 'stopping' ? 'stopped' : 'error', this.status === 'stopping' ? '' : `llama-server exited (code ${code}). See logs.`);
     });
     this.poll = setInterval(async () => {
       try {
-        const r = await fetch(`http://127.0.0.1:${LLAMA_PORT}/health`);
-        if (r.ok && this.status === 'starting') { clearInterval(this.poll); this.set('ready'); }
+        const r = await fetch(`http://127.0.0.1:${LLAMA_PORT}/health`, { signal: AbortSignal.timeout(2000) });
+        await r.body?.cancel();
+        if (r.ok && this.proc === proc && this.status === 'starting') { clearInterval(this.poll); this.set('ready'); }
       } catch { /* still loading */ }
     }, 1000);
   }
 
   stop() {
+    this.attempt = null;
     if (!this.proc) return this.set('stopped');
     clearInterval(this.poll); this.set('stopping');
-    this.proc.kill();
+    const proc = this.proc;
+    if (process.platform === 'win32' && /(?:^|[\\/])cmd(?:\.exe)?$/i.test(proc.spawnfile)) {
+      execFile('taskkill.exe', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }, (err) => { if (err && this.proc === proc) proc.kill(); });
+    } else proc.kill();
   }
 
   snapshot() { return { status: this.status, error: this.error, args: this.args, startedAt: this.startedAt, pid: this.proc?.pid ?? null }; }
